@@ -28,6 +28,21 @@ func TestBuildPullArgsUsesSafeCopyAndOpenFormats(t *testing.T) {
 	if !slices.Contains(args, "--files-from-raw") || !slices.Contains(args, "/tmp/sample.txt") {
 		t.Errorf("expected --files-from-raw in args: %v", args)
 	}
+
+	// Default full Drive pull excludes /Takeout/** so raw Takeout zips stay out of data/drive
+	rootArgs := BuildPullArgs(cfg, PullOptions{}, "", "")
+	if !slices.Contains(rootArgs, "--exclude") || !slices.Contains(rootArgs, "/Takeout/**") {
+		t.Errorf("expected /Takeout/** exclusion by default: %v", rootArgs)
+	}
+
+	// Takeout pull targets gdrive:Takeout -> staging/takeout with resilient retries
+	tArgs := BuildTakeoutPullArgs(cfg, PullOptions{DryRun: true}, "")
+	if tArgs[0] != "copy" || tArgs[1] != "gdrive:Takeout" {
+		t.Errorf("unexpected takeout pull args: %v", tArgs)
+	}
+	if !slices.Contains(tArgs, "--dry-run") || !slices.Contains(tArgs, "*.zip") {
+		t.Errorf("expected dry-run and zip include in takeout pull args: %v", tArgs)
+	}
 }
 
 func TestSelectSampleByTypeCapsAtLimit(t *testing.T) {

@@ -18,16 +18,17 @@ import (
 )
 
 type PullOptions struct {
-	RemoteName    string
-	RemoteSubpath string
-	ExportFormats string
-	Transfers     int
-	Checkers      int
-	MaxPerType    int // If > 0, cap pull/dry-run to at most N files per file type
-	SharedWithMe  bool
-	DryRun        bool
-	AckAbuse      bool
-	Out           io.Writer
+	RemoteName     string
+	RemoteSubpath  string
+	ExportFormats  string
+	Transfers      int
+	Checkers       int
+	MaxPerType     int // If > 0, cap pull/dry-run to at most N files per file type
+	SharedWithMe   bool
+	IncludeTakeout bool // If false (default), skips /Takeout/** so giant Takeout zips stay out of data/drive
+	DryRun         bool
+	AckAbuse       bool
+	Out            io.Writer
 }
 
 // RemoteEntry models one file returned by `rclone lsjson -R --files-only`.
@@ -283,6 +284,11 @@ func BuildPullArgs(cfg *config.Config, opts PullOptions, logFile, filesFromRaw s
 	if filesFromRaw != "" {
 		args = append(args, "--files-from-raw", filesFromRaw)
 	}
+	// Skip Google Takeout's "Add to Drive" /Takeout/ folder during regular Drive mirror
+	// so raw 50GB export zips don't clutter data/drive (use 'offl1ne takeout pull' instead).
+	if !opts.IncludeTakeout && opts.RemoteSubpath == "" && !opts.SharedWithMe && filesFromRaw == "" {
+		args = append(args, "--exclude", "/Takeout/**")
+	}
 	if opts.SharedWithMe {
 		args = append(args, "--drive-shared-with-me")
 	}
@@ -310,6 +316,9 @@ func listRemoteFiles(rcloneBin string, cfg *config.Config, opts PullOptions) ([]
 	}
 	if opts.SharedWithMe {
 		args = append(args, "--drive-shared-with-me")
+	}
+	if !opts.IncludeTakeout && opts.RemoteSubpath == "" && !opts.SharedWithMe {
+		args = append(args, "--exclude", "/Takeout/**")
 	}
 
 	cmd := exec.Command(rcloneBin, args...)
@@ -430,6 +439,85 @@ func Pull(cfg *config.Config, opts PullOptions) error {
 	}
 
 	fmt.Fprintf(opts.Out, "\nDrive pull complete. Log saved to %s\n", logFile)
+	return nil
+}
+
+// BuildTakeoutPullArgs builds resumable rclone copy arguments for pulling Google Takeout archives
+// delivered via "Add to Drive" (gdrive:Takeout) into <vault>/staging/takeout.
+func BuildTakeoutPullArgs(cfg *config.Config, opts PullOptions, logFile string) []string {
+	remote := opts.RemoteName
+	if remote == "" {
+		remote = cfg.Drive.RemoteName
+	}
+	if remote == "" {
+		remote = "gdrive"
+	}
+	subpath := opts.RemoteSubpath
+	if subpath == "" {
+		subpath = "Takeout"
+	}
+	src := strings.TrimSuffix(remote, ":") + ":" + strings.TrimPrefix(subpath, "/")
+	dst := cfg.StagingTakeoutDir()
+
+	args := []string{
+		"copy",
+		src,
+		dst,
+		"--include", "*.zip",
+		"--include", "*.tgz",
+		"--include", "*.tar.gz",
+		"--transfers", "2",
+		"--multi-thread-streams", "4",
+		"--stats", "5s",
+		"--stats-one-line",
+		"--progress",
+		"--retries", "20",
+		"--low-level-retries", "30",
+	}
+	if opts.DryRun {
+		args = append(args, "--dry-run")
+	}
+	if logFile != "" {
+		args = append(args, "--log-file", logFile, "--log-level", "INFO")
+	}
+	return args
+}
+
+// PullTakeout resumably downloads Google Takeout archives from Google Drive ("Add to Drive" delivery)
+// into <vault>/staging/takeout so dropped connections never lose progress.
+func PullTakeout(cfg *config.Config, opts PullOptions) error {
+	if opts.Out == nil {
+		opts.Out = os.Stdout
+	}
+	rcloneBin, err := CheckRclone()
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(cfg.StagingTakeoutDir(), 0o755); err != nil {
+		return err
+	}
+	if err := os.MkdirAll(cfg.LogsDir(), 0o755); err != nil {
+		return err
+	}
+
+	logFile := filepath.Join(cfg.LogsDir(), fmt.Sprintf("takeout-pull-%s.log", time.Now().Format("20060102-150405")))
+	args := BuildTakeoutPullArgs(cfg, opts, logFile)
+
+	fmt.Fprintf(opts.Out, "Pulling Google Takeout archives from Google Drive -> %s\n", cfg.StagingTakeoutDir())
+	fmt.Fprintf(opts.Out, "Command: rclone %s\n", strings.Join(args, " "))
+	if opts.DryRun {
+		fmt.Fprintln(opts.Out, "[DRY RUN] No archives will be downloaded.")
+	}
+	fmt.Fprintln(opts.Out)
+
+	cmd := exec.Command(rcloneBin, args...)
+	cmd.Stdin = os.Stdin
+	cmd.Stdout = opts.Out
+	cmd.Stderr = opts.Out
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("takeout pull from Drive failed (make sure you chose 'Delivery method: Add to Drive' at takeout.google.com; see log %s): %w", logFile, err)
+	}
+	fmt.Fprintf(opts.Out, "\nTakeout download from Drive complete! Log saved to %s\n", logFile)
 	return nil
 }
 

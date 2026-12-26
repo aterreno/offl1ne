@@ -16,7 +16,7 @@ import (
 	"github.com/aterreno/offl1ne/internal/takeout"
 )
 
-var version = "0.2.1"
+var version = "0.3.0"
 
 func main() {
 	if len(os.Args) < 2 {
@@ -344,6 +344,7 @@ func cmdDrive(args []string) error {
 		checkers := fs.Int("checkers", 0, "Parallel checkers")
 		maxPerType := fs.Int("max-per-type", 0, "Stop at N files per file type (great for dry-runs or small sample pulls)")
 		shared := fs.Bool("shared-with-me", false, "Pull files from 'Shared with me' instead of 'My Drive'")
+		includeTakeout := fs.Bool("include-takeout", false, "Include /Takeout/** folder in data/drive (default: false; use 'offl1ne takeout pull' instead)")
 		ackAbuse := fs.Bool("ack-abuse", false, "Download files Google flags as potentially abusive")
 		dryRun := fs.Bool("dry-run", false, "Preview what would be downloaded without writing files")
 		_ = fs.Parse(subArgs)
@@ -353,16 +354,17 @@ func cmdDrive(args []string) error {
 			return err
 		}
 		return drive.Pull(cfg, drive.PullOptions{
-			RemoteName:    *remote,
-			RemoteSubpath: *subpath,
-			ExportFormats: *formats,
-			Transfers:     *transfers,
-			Checkers:      *checkers,
-			MaxPerType:    *maxPerType,
-			SharedWithMe:  *shared,
-			AckAbuse:      *ackAbuse,
-			DryRun:        *dryRun,
-			Out:           os.Stdout,
+			RemoteName:     *remote,
+			RemoteSubpath:  *subpath,
+			ExportFormats:  *formats,
+			Transfers:      *transfers,
+			Checkers:       *checkers,
+			MaxPerType:     *maxPerType,
+			SharedWithMe:   *shared,
+			IncludeTakeout: *includeTakeout,
+			AckAbuse:       *ackAbuse,
+			DryRun:         *dryRun,
+			Out:            os.Stdout,
 		})
 
 	case "status":
@@ -396,13 +398,57 @@ func cmdDrive(args []string) error {
 
 func cmdTakeout(args []string) error {
 	if len(args) == 0 {
-		fmt.Println("Usage: offl1ne takeout <scan|unpack> [flags] [source-dir]")
+		fmt.Println("Usage: offl1ne takeout <pull|scan|unpack> [flags]")
+		fmt.Println("  pull    (Recommended) Pull Takeout zips from Google Drive ('Add to Drive') resumably & unpack")
+		fmt.Println("  scan    Verify multi-part Takeout .zip/.tgz sets & detect missing parts")
+		fmt.Println("  unpack  Stream-unpack, deduplicate, and repair photo timestamps/EXIF")
 		return nil
 	}
 	sub := args[0]
 	subArgs := args[1:]
 
 	switch sub {
+	case "pull":
+		fs := flag.NewFlagSet("takeout pull", flag.ExitOnError)
+		vaultFlag := fs.String("vault", "", "Vault directory path")
+		remote := fs.String("remote", "", "rclone remote name (default from offl1ne.json)")
+		remotePath := fs.String("path", "Takeout", "Google Drive folder where Takeout placed its zips (default: Takeout)")
+		unpackAfter := fs.Bool("unpack", true, "Automatically unpack, deduplicate, and repair photos right after download")
+		deleteArchives := fs.Bool("delete-archives", false, "Delete each local Takeout zip after verified extraction to save disk space")
+		organize := fs.Bool("organize-by-date", true, "Organize unpacked photos into YYYY/MM/ folders by capture date")
+		writeEXIF := fs.Bool("write-exif", true, "Embed Takeout JSON date/GPS into EXIF when exiftool is installed")
+		dryRun := fs.Bool("dry-run", false, "Preview what would be pulled/unpacked without writing files")
+		_ = fs.Parse(subArgs)
+
+		cfg, err := loadVault(*vaultFlag)
+		if err != nil {
+			return err
+		}
+		if err := drive.PullTakeout(cfg, drive.PullOptions{
+			RemoteName:    *remote,
+			RemoteSubpath: *remotePath,
+			DryRun:        *dryRun,
+			Out:           os.Stdout,
+		}); err != nil {
+			return err
+		}
+		if !*unpackAfter || *dryRun {
+			return nil
+		}
+		fmt.Println("\nUnpacking downloaded Takeout archives...")
+		rep, err := takeout.Unpack(cfg, takeout.UnpackOptions{
+			SourceDir:      cfg.StagingTakeoutDir(),
+			OrganizeByDate: *organize,
+			WriteEXIF:      *writeEXIF,
+			DeleteArchives: *deleteArchives,
+			Out:            os.Stdout,
+		})
+		if err != nil {
+			return err
+		}
+		printUnpackSummary(rep)
+		return nil
+
 	case "scan":
 		fs := flag.NewFlagSet("takeout scan", flag.ExitOnError)
 		vaultFlag := fs.String("vault", "", "Vault directory path")
@@ -484,27 +530,31 @@ func cmdTakeout(args []string) error {
 			return err
 		}
 
-		fmt.Println("\n--- Takeout Unpack Summary ---")
-		fmt.Printf("  Archives processed:  %d (skipped: %d, deleted: %d)\n",
-			rep.ArchivesProcessed, rep.ArchivesSkipped, rep.ArchivesDeleted)
-		fmt.Printf("  Files extracted:     %d\n", rep.FilesExtracted)
-		fmt.Printf("  Duplicates skipped:  %d (%s saved)\n",
-			rep.DuplicatesSkipped, doctor.FormatBytes(uint64(rep.DuplicateBytes)))
-		fmt.Printf("  Photos date-repaired:%d\n", rep.PhotosRepaired)
-		if rep.Suite.MailMessages > 0 || rep.Suite.ContactsCount > 0 || rep.Suite.CalendarEvents > 0 {
-			fmt.Printf("  Suite data found:    %d emails, %d contacts, %d calendar events\n",
-				rep.Suite.MailMessages, rep.Suite.ContactsCount, rep.Suite.CalendarEvents)
-		}
-		if len(rep.Warnings) > 0 {
-			fmt.Println("\nWarnings:")
-			for _, w := range rep.Warnings {
-				fmt.Printf("  ! %s\n", w)
-			}
-		}
+		printUnpackSummary(rep)
 		return nil
 
 	default:
-		return fmt.Errorf("unknown takeout subcommand %q (use: scan, unpack)", sub)
+		return fmt.Errorf("unknown takeout subcommand %q (use: pull, scan, unpack)", sub)
+	}
+}
+
+func printUnpackSummary(rep *takeout.UnpackReport) {
+	fmt.Println("\n--- Takeout Unpack Summary ---")
+	fmt.Printf("  Archives processed:  %d (skipped: %d, deleted: %d)\n",
+		rep.ArchivesProcessed, rep.ArchivesSkipped, rep.ArchivesDeleted)
+	fmt.Printf("  Files extracted:     %d\n", rep.FilesExtracted)
+	fmt.Printf("  Duplicates skipped:  %d (%s saved)\n",
+		rep.DuplicatesSkipped, doctor.FormatBytes(uint64(rep.DuplicateBytes)))
+	fmt.Printf("  Photos date-repaired:%d\n", rep.PhotosRepaired)
+	if rep.Suite.MailMessages > 0 || rep.Suite.ContactsCount > 0 || rep.Suite.CalendarEvents > 0 {
+		fmt.Printf("  Suite data found:    %d emails, %d contacts, %d calendar events\n",
+			rep.Suite.MailMessages, rep.Suite.ContactsCount, rep.Suite.CalendarEvents)
+	}
+	if len(rep.Warnings) > 0 {
+		fmt.Println("\nWarnings:")
+		for _, w := range rep.Warnings {
+			fmt.Printf("  ! %s\n", w)
+		}
 	}
 }
 

@@ -100,9 +100,29 @@ offl1ne drive pull --export-formats docx,xlsx,pptx,pdf
 offl1ne drive pull --shared-with-me
 ```
 
-### 3. Unpack Google Takeout Archives (Photos, Gmail, Contacts, Calendar)
+### 3. Pull Google Photos, Gmail, Contacts & Calendar (Google Takeout)
 
-Request your export at [takeout.google.com](https://takeout.google.com/) (tip: choose 10GB–50GB `.zip` chunks for Photos/Mail/Contacts/Calendar; uncheck Drive since `offl1ne drive pull` handles it cleanly).
+#### Recommended Method: "Add to Drive" (Zero Browser Downloads, 100% Resumable!)
+
+Browser downloads of multi-part Takeout zips often fail mid-transfer on flaky Wi-Fi and require re-authenticating per file. Instead, let Google deliver your Takeout straight to your own Google Drive and let `offl1ne` pull it resumably:
+
+1. Go to [takeout.google.com](https://takeout.google.com/).
+2. Click **Deselect all**, then select **Google Photos**, **Mail**, **Contacts**, and **Calendar** *(uncheck Drive — `offl1ne drive pull` already mirrors Drive directly without zip splitting)*.
+3. Click **Next step** and choose:
+   - **Delivery method:** **`Add to Drive`** *(best option — avoids flaky browser downloads completely!)*
+   - **File type & size:** `.zip` and **`10 GB`** or **`50 GB`** chunks.
+4. Click **Create export** and wait for Google's email saying your export is ready in your Drive's `Takeout/` folder.
+5. Run one command to resumably pull every part, verify completeness, unpack, deduplicate, repair photo timestamps/EXIF into `YYYY/MM/`, and reclaim zip disk space:
+
+```bash
+offl1ne takeout pull --delete-archives
+```
+
+*(Note: `offl1ne drive pull` automatically skips `/Takeout/**` so giant raw Takeout zips never clutter your clean `data/drive` folder.)*
+
+#### Alternative Method: Manual Browser Download
+
+If you don't have enough free Google Drive space for "Add to Drive", choose **Send download link via email**, download the `.zip` / `.tgz` files into `~/offl1ne-vault/staging/takeout/` (or `~/Downloads/takeout`), then run:
 
 ```bash
 # 1. Verify all parts are present and valid
