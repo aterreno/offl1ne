@@ -1,0 +1,8 @@
+# Binaries & build artifacts
+bin/
+dist/
+
+# Local test vaults & secrets
+vault/
+*.env
+.DS_Store
