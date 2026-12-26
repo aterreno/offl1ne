@@ -22,6 +22,23 @@ Take your digital life offline: pull your Google Drive & Google Takeout archives
 
 ---
 
+## 3-Command Quick Start (Zero Config)
+
+```bash
+# 1. Install
+brew install aterreno/tap/offl1ne rclone
+
+# 2. Start Docker + launch & auto-configure your local Photos, Drive, Docs, Calendar & Contacts
+offl1ne start
+
+# 3. Connect Google Drive, pull your files, and unpack any Google Takeout zips
+offl1ne sync
+```
+
+Then open **http://localhost:8000**! Everything lives inside `~/offl1ne-vault` by default (zero flags required) and can be moved verbatim to a NAS later. Stop everything anytime with `offl1ne stop`.
+
+---
+
 ## Install
 
 ### Homebrew (macOS & Linux)

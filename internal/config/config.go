@@ -80,16 +80,18 @@ func DefaultConfig(vaultRoot string) *Config {
 	}
 }
 
-// ResolveVaultPath determines the vault root from explicit flag, OFFL1NE_VAULT env, or ./vault.
+// ResolveVaultPath determines the vault root from explicit flag, OFFL1NE_VAULT env,
+// ./offl1ne.json (if present), or ~/offl1ne-vault (default for zero-flag simplicity).
 func ResolveVaultPath(explicit string) (string, error) {
 	p := explicit
 	if p == "" {
 		p = os.Getenv(EnvVaultPath)
 	}
 	if p == "" {
-		// If current directory already has offl1ne.json, use it; otherwise default to ./vault
 		if _, err := os.Stat(ConfigFileName); err == nil {
 			p = "."
+		} else if home, err := os.UserHomeDir(); err == nil && home != "" {
+			p = filepath.Join(home, "offl1ne-vault")
 		} else {
 			p = "vault"
 		}

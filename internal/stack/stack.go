@@ -82,7 +82,7 @@ func Generate(cfg *config.Config, profile string, forceEnv bool) error {
 	if data.HasNextcloud {
 		composeSrc.WriteString(ComposeNextcloud)
 	}
-	if data.HasImmich {
+	if data.HasImmich || data.HasNextcloud {
 		composeSrc.WriteString(ComposeVolumesImmich)
 	}
 

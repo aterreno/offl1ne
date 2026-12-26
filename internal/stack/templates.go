@@ -111,7 +111,8 @@ const ComposeImmich = `
       POSTGRES_INITDB_ARGS: "--data-checksums"
       DB_STORAGE_TYPE: SSD
     volumes:
-      - ${IMMICH_DB_DATA_LOCATION}:/var/lib/postgresql/data
+      # Named Linux volume avoids macOS/Windows VirtioFS corruption checks in Postgres
+      - immich_pgdata:/var/lib/postgresql/data
     shm_size: 128mb
     restart: unless-stopped
 `
@@ -153,7 +154,7 @@ const ComposeNextcloud = `
       POSTGRES_USER: nextcloud
       POSTGRES_PASSWORD: ${NEXTCLOUD_DB_PASSWORD}
     volumes:
-      - ${NEXTCLOUD_DB_LOCATION}:/var/lib/postgresql/data
+      - nextcloud_pgdata:/var/lib/postgresql/data
     restart: unless-stopped
 
   nextcloud-valkey:
@@ -164,6 +165,8 @@ const ComposeNextcloud = `
   collabora:
     container_name: offl1ne_collabora
     image: ${COLLABORA_IMAGE:-collabora/code:latest}
+    profiles:
+      - office
     ports:
       - "${COLLABORA_PORT:-9980}:9980"
     environment:
@@ -180,6 +183,8 @@ const ComposeNextcloud = `
 const ComposeVolumesImmich = `
 volumes:
   immich_model_cache:
+  immich_pgdata:
+  nextcloud_pgdata:
 `
 
 // PortalHTML renders a clean, zero-dependency offline home page for your self-hosted Google Suite.

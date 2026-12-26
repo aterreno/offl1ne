@@ -16,7 +16,7 @@ import (
 	"github.com/aterreno/offl1ne/internal/takeout"
 )
 
-var version = "0.1.0"
+var version = "0.2.0"
 
 func main() {
 	if len(os.Args) < 2 {
@@ -33,6 +33,12 @@ func main() {
 		printUsage()
 	case "version", "-v", "--version":
 		fmt.Printf("offl1ne v%s\n", version)
+	case "start":
+		err = cmdStart(args)
+	case "stop":
+		err = cmdStop(args)
+	case "sync":
+		err = cmdSync(args)
 	case "init":
 		err = cmdInit(args)
 	case "doctor":
@@ -60,32 +66,183 @@ func main() {
 }
 
 func printUsage() {
-	fmt.Printf(`offl1ne v%s — Take your digital life offline (Google Drive/Takeout -> Local & NAS Google Suite)
+	fmt.Printf(`offl1ne v%s — Your personal Google Suite, offline (Mac, external SSD, or NAS)
 
-USAGE:
-  offl1ne <command> [subcommand] [flags]
+SIMPLE COMMANDS (start here — zero config required):
+  start      Start Docker + launch & auto-configure your local Photos, Drive, Docs, Calendar & Contacts
+  sync       Connect Google Drive (if needed), pull your files, and unpack any Takeout zips
+  status     See everything in your offline vault and where it lives
+  stop       Shut down your local apps cleanly
 
-CORE WORKFLOW:
-  init       Initialize a portable vault directory (Mac, external SSD, or NAS)
-  doctor     Check Docker, rclone, exiftool, immich-go, and available disk space
-  drive      Mirror Google Drive directly via rclone (exports Docs/Sheets/Slides without Takeout zips)
-  takeout    Scan, validate, stream-unpack, deduplicate & repair multi-part Google Takeout archives
-  stack      Generate and control your local/NAS Google Suite (Immich + Nextcloud + Collabora)
-  import     Push cleaned photos into Immich (or use the pre-wired External Library with 0 duplication)
-  status     Show vault disk usage, file counts, dedupe savings, and stack state
+ADVANCED COMMANDS:
+  init       Initialize a vault in a custom location (default: ~/offl1ne-vault)
+  doctor     Check Docker, rclone, exiftool, and free disk space
+  drive      Fine-grained Google Drive commands (setup, pull --dry-run --max-per-type 20, status)
+  takeout    Scan & unpack multi-part Google Takeout .zip/.tgz archives with EXIF repair & dedupe
+  stack      Manage Docker Compose directly (init, up, down, status, logs, setup-apps)
+  import     Bulk upload photos into Immich via API / immich-go
 
-EXAMPLES:
-  offl1ne init --vault /Volumes/MyDrive/offl1ne-vault
-  offl1ne doctor --vault /Volumes/MyDrive/offl1ne-vault
-  offl1ne drive setup
-  offl1ne drive pull --export-formats docx,xlsx,pptx,pdf
-  offl1ne takeout scan ~/Downloads/takeout
-  offl1ne takeout unpack ~/Downloads/takeout --delete-archives
-  offl1ne stack init --profile full
-  offl1ne stack up
+QUICK START:
+  offl1ne start
+  offl1ne sync
+  offl1ne stop
 
-Set OFFL1NE_VAULT=/path/to/vault to avoid passing --vault on every command.
+Default vault: ~/offl1ne-vault (override with --vault <path> or OFFL1NE_VAULT).
 `, version)
+}
+
+func cmdStart(args []string) error {
+	fs := flag.NewFlagSet("start", flag.ExitOnError)
+	vaultFlag := fs.String("vault", "", "Vault directory path (default: ~/offl1ne-vault)")
+	profile := fs.String("profile", "", "Stack profile: full (default), photos, or drive")
+	withOffice := fs.Bool("with-office", false, "Also start Collabora Online (~500 MB image) for in-browser Docs/Sheets/Slides editing")
+	skipProvision := fs.Bool("skip-setup", false, "Skip automatic Nextcloud Drive/Office/Contacts/Calendar wiring")
+	_ = fs.Parse(args)
+
+	vaultPath, err := config.ResolveVaultPath(*vaultFlag)
+	if err != nil {
+		return err
+	}
+	cfg, err := config.InitVault(vaultPath, false)
+	if err != nil {
+		return err
+	}
+
+	if err := stack.EnsureDockerRunning(os.Stdout); err != nil {
+		return err
+	}
+
+	prof := *profile
+	if prof == "" {
+		prof = cfg.Stack.Profile
+	}
+	composeFile := filepath.Join(cfg.StackDir(), "docker-compose.yml")
+	if _, err := os.Stat(composeFile); os.IsNotExist(err) || *profile != "" {
+		if err := stack.Generate(cfg, prof, false); err != nil {
+			return err
+		}
+	}
+
+	fmt.Println("Starting your local Google Suite...")
+	upArgs := []string{"up", "-d"}
+	if *withOffice {
+		upArgs = []string{"--profile", "office", "up", "-d"}
+	}
+	if err := stack.RunCompose(cfg, upArgs...); err != nil {
+		return err
+	}
+
+	if !*skipProvision {
+		if cfg.Stack.Profile == "full" || cfg.Stack.Profile == "photos" {
+			if err := stack.ProvisionImmich(cfg, os.Stdout); err != nil {
+				fmt.Printf("Note (Immich): %v\n", err)
+			}
+		}
+		if cfg.Stack.Profile == "full" || cfg.Stack.Profile == "drive" {
+			if err := stack.ProvisionNextcloud(cfg, os.Stdout); err != nil {
+				fmt.Printf("Note (Nextcloud): %v\n", err)
+			}
+		}
+	}
+
+	creds := stack.ReadCredentials(cfg)
+	fmt.Println("\n============================================================")
+	fmt.Println("  Your offline Google Suite is LIVE!")
+	fmt.Println("============================================================")
+	fmt.Printf("  Home Portal:  http://localhost:%d\n", cfg.Stack.PortalPort)
+	if cfg.Stack.Profile == "full" || cfg.Stack.Profile == "photos" {
+		fmt.Printf("  Photos:       http://localhost:%d  (Immich)\n", cfg.Stack.ImmichPort)
+		fmt.Printf("    Login:      %s / %s\n", creds.ImmichEmail, creds.ImmichPassword)
+	}
+	if cfg.Stack.Profile == "full" || cfg.Stack.Profile == "drive" {
+		fmt.Printf("  Drive & Docs: http://localhost:%d  (Nextcloud)\n", cfg.Stack.NextcloudPort)
+		fmt.Printf("    Login:      %s / %s\n", creds.NextcloudUser, creds.NextcloudPassword)
+	}
+	fmt.Printf("  Vault folder: %s\n", cfg.VaultRoot)
+	fmt.Println("============================================================")
+	return nil
+}
+
+func cmdStop(args []string) error {
+	fs := flag.NewFlagSet("stop", flag.ExitOnError)
+	vaultFlag := fs.String("vault", "", "Vault directory path (default: ~/offl1ne-vault)")
+	_ = fs.Parse(args)
+
+	cfg, err := loadVault(*vaultFlag)
+	if err != nil {
+		return err
+	}
+	return stack.RunCompose(cfg, "down")
+}
+
+func cmdSync(args []string) error {
+	fs := flag.NewFlagSet("sync", flag.ExitOnError)
+	vaultFlag := fs.String("vault", "", "Vault directory path (default: ~/offl1ne-vault)")
+	dryRun := fs.Bool("dry-run", false, "Preview what would be pulled without writing files")
+	maxPerType := fs.Int("max-per-type", 0, "Cap Google Drive pull at N files per file type")
+	takeoutDir := fs.String("takeout-dir", "", "Optional folder containing Google Takeout .zip/.tgz files")
+	deleteArchives := fs.Bool("delete-archives", false, "Delete each Takeout zip after verified extraction")
+	_ = fs.Parse(args)
+
+	vaultPath, err := config.ResolveVaultPath(*vaultFlag)
+	if err != nil {
+		return err
+	}
+	cfg, err := config.InitVault(vaultPath, false)
+	if err != nil {
+		return err
+	}
+
+	// Step 1: Ensure Google Drive remote exists, or run interactive setup
+	remotes, err := drive.ListRemotes()
+	if err != nil {
+		return err
+	}
+	hasRemote := false
+	for _, r := range remotes {
+		if r == cfg.Drive.RemoteName {
+			hasRemote = true
+			break
+		}
+	}
+	if !hasRemote {
+		fmt.Println("Step 1/2: Connect your Google Drive (one-time read-only login)...")
+		if err := drive.Setup(cfg, cfg.Drive.RemoteName); err != nil {
+			return err
+		}
+	}
+
+	fmt.Println("Step 1/2: Syncing Google Drive...")
+	if err := drive.Pull(cfg, drive.PullOptions{
+		MaxPerType: *maxPerType,
+		DryRun:     *dryRun,
+		Out:        os.Stdout,
+	}); err != nil {
+		return err
+	}
+
+	// Step 2: Automatically unpack any Takeout archives if present
+	src := *takeoutDir
+	if src == "" {
+		src = cfg.StagingTakeoutDir()
+	}
+	if scan, err := takeout.ScanDir(src, false); err == nil && len(scan.AllFiles) > 0 {
+		fmt.Printf("\nStep 2/2: Found %d Google Takeout archive(s) in %s — unpacking...\n", len(scan.AllFiles), src)
+		_, err := takeout.Unpack(cfg, takeout.UnpackOptions{
+			SourceDir:      src,
+			OrganizeByDate: true,
+			WriteEXIF:      true,
+			DeleteArchives: *deleteArchives,
+			DryRun:         *dryRun,
+			Out:            os.Stdout,
+		})
+		if err != nil {
+			return err
+		}
+	} else {
+		fmt.Printf("\nStep 2/2: No Takeout archives in %s (drop Google Photos/Gmail/Contacts Takeout zips there anytime and re-run 'offl1ne sync').\n", src)
+	}
+	return nil
 }
 
 func cmdInit(args []string) error {
@@ -437,8 +594,21 @@ func cmdStack(args []string) error {
 		composeArgs := append([]string{"logs", "--tail=100"}, fs.Args()...)
 		return stack.RunCompose(cfg, composeArgs...)
 
+	case "setup-apps":
+		fs := flag.NewFlagSet("stack setup-apps", flag.ExitOnError)
+		vaultFlag := fs.String("vault", "", "Vault directory path")
+		_ = fs.Parse(subArgs)
+		cfg, err := loadVault(*vaultFlag)
+		if err != nil {
+			return err
+		}
+		if err := stack.ProvisionImmich(cfg, os.Stdout); err != nil {
+			fmt.Printf("Note (Immich): %v\n", err)
+		}
+		return stack.ProvisionNextcloud(cfg, os.Stdout)
+
 	default:
-		return fmt.Errorf("unknown stack subcommand %q (use: init, up, down, status, logs)", sub)
+		return fmt.Errorf("unknown stack subcommand %q (use: init, up, down, status, logs, setup-apps)", sub)
 	}
 }
 
