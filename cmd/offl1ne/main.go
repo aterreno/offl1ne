@@ -16,7 +16,7 @@ import (
 	"github.com/aterreno/offl1ne/internal/takeout"
 )
 
-var version = "0.2.0"
+var version = "0.2.1"
 
 func main() {
 	if len(os.Args) < 2 {
@@ -95,8 +95,7 @@ func cmdStart(args []string) error {
 	fs := flag.NewFlagSet("start", flag.ExitOnError)
 	vaultFlag := fs.String("vault", "", "Vault directory path (default: ~/offl1ne-vault)")
 	profile := fs.String("profile", "", "Stack profile: full (default), photos, or drive")
-	withOffice := fs.Bool("with-office", false, "Also start Collabora Online (~500 MB image) for in-browser Docs/Sheets/Slides editing")
-	skipProvision := fs.Bool("skip-setup", false, "Skip automatic Nextcloud Drive/Office/Contacts/Calendar wiring")
+	skipProvision := fs.Bool("skip-setup", false, "Skip automatic Immich & Nextcloud Drive/Office/Contacts/Calendar wiring")
 	_ = fs.Parse(args)
 
 	vaultPath, err := config.ResolveVaultPath(*vaultFlag)
@@ -123,12 +122,9 @@ func cmdStart(args []string) error {
 		}
 	}
 
-	fmt.Println("Starting your local Google Suite...")
-	upArgs := []string{"up", "-d"}
-	if *withOffice {
-		upArgs = []string{"--profile", "office", "up", "-d"}
-	}
-	if err := stack.RunCompose(cfg, upArgs...); err != nil {
+	fmt.Println("Starting your local Google Suite (Photos, Drive, Office, Calendar & Contacts)...")
+	fmt.Println("(First-time boot pulls container images; future starts take ~2 seconds.)")
+	if err := stack.RunCompose(cfg, "up", "-d"); err != nil {
 		return err
 	}
 

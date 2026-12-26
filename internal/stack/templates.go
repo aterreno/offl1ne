@@ -133,7 +133,7 @@ const ComposeNextcloud = `
       REDIS_HOST: nextcloud-valkey
       NEXTCLOUD_ADMIN_USER: ${NEXTCLOUD_ADMIN_USER:-admin}
       NEXTCLOUD_ADMIN_PASSWORD: ${NEXTCLOUD_ADMIN_PASSWORD}
-      NEXTCLOUD_TRUSTED_DOMAINS: "localhost 127.0.0.1 host.docker.internal"
+      NEXTCLOUD_TRUSTED_DOMAINS: "localhost 127.0.0.1 nextcloud host.docker.internal"
     volumes:
       - ${NEXTCLOUD_DATA_LOCATION}:/var/www/html
       # Plain-file offline vault directories mounted directly (no vendor lock-in!)
@@ -165,15 +165,15 @@ const ComposeNextcloud = `
   collabora:
     container_name: offl1ne_collabora
     image: ${COLLABORA_IMAGE:-collabora/code:latest}
-    profiles:
-      - office
     ports:
       - "${COLLABORA_PORT:-9980}:9980"
     environment:
       TZ: ${TZ:-UTC}
+      server_name: "localhost:${COLLABORA_PORT:-9980}"
+      aliasgroup1: "http://nextcloud:80,http://localhost:${NEXTCLOUD_PORT:-8080},http://127.0.0.1:${NEXTCLOUD_PORT:-8080}"
       username: ${COLLABORA_ADMIN_USER:-admin}
       password: ${COLLABORA_ADMIN_PASSWORD}
-      extra_params: "--o:ssl.enable=false --o:ssl.termination=true"
+      extra_params: "--o:ssl.enable=false --o:ssl.termination=false --o:net.frame_ancestors=*"
       DONT_GEN_SSL_CERT: "true"
     cap_add:
       - MKNOD

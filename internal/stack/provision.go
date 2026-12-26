@@ -136,6 +136,7 @@ func ProvisionNextcloud(cfg *config.Config, out io.Writer) error {
 	// 1. Enable local external storage & mount /mnt/offl1ne/drive as "Google Drive"
 	fmt.Fprintln(out, "  -> Mounting your offline Google Drive folder inside Nextcloud...")
 	_, _ = occ("app:enable", "files_external")
+	_, _ = occ("config:system:set", "filesystem_check_changes", "--type=integer", "--value=1")
 	mountsOut, _ := occ("files_external:list")
 	if !strings.Contains(mountsOut, "/mnt/offl1ne/drive") {
 		if _, err := occ(
@@ -148,15 +149,34 @@ func ProvisionNextcloud(cfg *config.Config, out io.Writer) error {
 			fmt.Fprintf(out, "     (note: could not auto-mount /mnt/offl1ne/drive: %v)\n", err)
 		}
 	}
+	_, _ = occ("files:scan", "--path=/admin/files/Google Drive")
 
-	// 2. Install & wire Collabora Office only if the optional Collabora container is running
+	// 2. Install & wire Collabora Office if the Collabora container is running
 	if exec.Command(dockerBin, "inspect", "-f", "{{.State.Running}}", "offl1ne_collabora").Run() == nil {
 		fmt.Fprintln(out, "  -> Wiring Collabora Online (Docs/Sheets/Slides editor)...")
+		cClient := &http.Client{Timeout: 3 * time.Second}
+		discURL := fmt.Sprintf("http://localhost:%d/hosting/discovery", cfg.Stack.CollaboraPort)
+		for i := 0; i < 30; i++ {
+			if r, err := cClient.Get(discURL); err == nil {
+				_ = r.Body.Close()
+				if r.StatusCode == http.StatusOK {
+					break
+				}
+			}
+			time.Sleep(2 * time.Second)
+		}
+		_, _ = occ("config:system:set", "allow_local_remote_servers", "--type=boolean", "--value=true")
+		_, _ = occ("config:system:set", "trusted_domains", "4", "--value=nextcloud")
 		_, _ = occ("app:install", "richdocuments")
 		_, _ = occ("app:enable", "richdocuments")
 		_, _ = occ("config:app:set", "richdocuments", "wopi_url", "--value=http://collabora:9980")
-		_, _ = occ("config:app:set", "richdocuments", "public_wopi_url", "--value="+fmt.Sprintf("http://localhost:%d", cfg.Stack.CollaboraPort))
+		_, _ = occ("config:app:set", "richdocuments", "wopi_allowlist", "--value=0.0.0.0/0,::/0")
 		_, _ = occ("config:app:set", "richdocuments", "disable_certificate_verification", "--value=yes")
+		_, _ = occ("richdocuments:activate-config")
+		// Set public_wopi_url & wopi_callback_url AFTER activate-config so browser uses localhost:9980
+		// and Collabora fetches/saves files over the internal Docker network (http://nextcloud).
+		_, _ = occ("config:app:set", "richdocuments", "public_wopi_url", "--value="+fmt.Sprintf("http://localhost:%d", cfg.Stack.CollaboraPort))
+		_, _ = occ("config:app:set", "richdocuments", "wopi_callback_url", "--value=http://nextcloud")
 	}
 
 	// 3. Install Contacts & Calendar apps
