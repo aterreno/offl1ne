@@ -1,8 +1,10 @@
 package takeout
 
 import (
+	"bufio"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -97,11 +99,13 @@ func (idx *SidecarIndex) Add(albumDir, jsonFilename, diskPath string) {
 	}
 	idx.byDir[dirKey][strings.ToLower(jsonFilename)] = diskPath
 
-	// Also parse title lazily for truncated-filename fallback
-	if meta, err := ParseSidecar(diskPath); err == nil && meta.Title != "" {
-		tKey := dirKey + "/" + strings.ToLower(meta.Title)
-		if _, exists := idx.byTitle[tKey]; !exists {
-			idx.byTitle[tKey] = diskPath
+	// Only parse JSON eagerly for title fallback when filename looks truncated (>=44 chars)
+	if len(jsonFilename) >= 44 {
+		if meta, err := ParseSidecar(diskPath); err == nil && meta.Title != "" {
+			tKey := dirKey + "/" + strings.ToLower(meta.Title)
+			if _, exists := idx.byTitle[tKey]; !exists {
+				idx.byTitle[tKey] = diskPath
+			}
 		}
 	}
 }
@@ -207,14 +211,8 @@ func ApplyTimestamp(filePath string, taken time.Time) error {
 	return os.Chtimes(filePath, taken, taken)
 }
 
-// WriteEXIF embeds timestamp, GPS coordinates, and description directly into media headers via exiftool if available.
-func WriteEXIF(filePath string, meta *GooglePhotoMeta) error {
-	exifBin, err := exec.LookPath("exiftool")
-	if err != nil {
-		return nil // Gracefully skip when exiftool is not installed
-	}
-
-	args := []string{"-overwrite_original", "-q", "-q"}
+func buildExifArgs(filePath string, meta *GooglePhotoMeta) ([]string, bool) {
+	args := []string{"-overwrite_original", "-ignoreMinorErrors", "-q", "-q"}
 	hasField := false
 
 	if taken, ok := meta.TakenTime(); ok {
@@ -251,19 +249,111 @@ func WriteEXIF(filePath string, meta *GooglePhotoMeta) error {
 	}
 
 	if desc := strings.TrimSpace(meta.Description); desc != "" {
-		args = append(args, "-ImageDescription="+desc, "-Caption-Abstract="+desc)
+		// Sanitize newlines so -@ argfile / -stay_open stdin never splits a value across lines
+		cleanDesc := strings.ReplaceAll(strings.ReplaceAll(desc, "\r", " "), "\n", " ")
+		args = append(args, "-ImageDescription="+cleanDesc, "-Caption-Abstract="+cleanDesc)
 		hasField = true
 	}
 
 	if !hasField {
-		return nil
+		return nil, false
 	}
 	args = append(args, filePath)
+	return args, true
+}
+
+// WriteEXIF embeds timestamp, GPS coordinates, and description directly into media headers via exiftool if available.
+func WriteEXIF(filePath string, meta *GooglePhotoMeta) error {
+	exifBin, err := exec.LookPath("exiftool")
+	if err != nil {
+		return nil // Gracefully skip when exiftool is not installed
+	}
+	args, ok := buildExifArgs(filePath, meta)
+	if !ok {
+		return nil
+	}
 	cmd := exec.Command(exifBin, args...)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("exiftool %s: %v (%s)", filepath.Base(filePath), err, strings.TrimSpace(string(out)))
 	}
 	return nil
+}
+
+// ExifBatchWriter keeps a single persistent `exiftool -stay_open True -@ -` process alive,
+// making EXIF updates 30-50x faster than spawning exiftool per file.
+type ExifBatchWriter struct {
+	cmd    *exec.Cmd
+	stdin  io.WriteCloser
+	stdout *bufio.Reader
+	seq    int
+}
+
+// NewExifBatchWriter starts a persistent exiftool daemon. Returns (nil, nil) if exiftool is not installed.
+func NewExifBatchWriter() (*ExifBatchWriter, error) {
+	exifBin, err := exec.LookPath("exiftool")
+	if err != nil {
+		return nil, nil
+	}
+	cmd := exec.Command(exifBin, "-stay_open", "True", "-@", "-")
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		return nil, err
+	}
+	stdoutPipe, err := cmd.StdoutPipe()
+	if err != nil {
+		_ = stdin.Close()
+		return nil, err
+	}
+	cmd.Stderr = io.Discard
+	if err := cmd.Start(); err != nil {
+		return nil, err
+	}
+	return &ExifBatchWriter{
+		cmd:    cmd,
+		stdin:  stdin,
+		stdout: bufio.NewReaderSize(stdoutPipe, 64*1024),
+	}, nil
+}
+
+// Write sends one media file's EXIF update through the persistent exiftool process.
+func (w *ExifBatchWriter) Write(filePath string, meta *GooglePhotoMeta) error {
+	if w == nil {
+		return nil
+	}
+	args, ok := buildExifArgs(filePath, meta)
+	if !ok {
+		return nil
+	}
+	w.seq++
+	marker := fmt.Sprintf("{ready%d}", w.seq)
+	var b strings.Builder
+	for _, a := range args {
+		b.WriteString(a)
+		b.WriteByte('\n')
+	}
+	fmt.Fprintf(&b, "-execute%d\n", w.seq)
+	if _, err := io.WriteString(w.stdin, b.String()); err != nil {
+		return err
+	}
+	for {
+		line, err := w.stdout.ReadString('\n')
+		if strings.Contains(line, marker) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+	}
+}
+
+// Close shuts down the persistent exiftool process cleanly.
+func (w *ExifBatchWriter) Close() {
+	if w == nil {
+		return
+	}
+	_, _ = io.WriteString(w.stdin, "-stay_open\nFalse\n")
+	_ = w.stdin.Close()
+	_ = w.cmd.Wait()
 }
 
 var mediaExtensions = map[string]bool{

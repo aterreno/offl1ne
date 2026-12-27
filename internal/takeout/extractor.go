@@ -141,54 +141,15 @@ func Unpack(cfg *config.Config, opts UnpackOptions) (*UnpackReport, error) {
 
 	// Pass 2: Match Google Photos sidecar JSONs (even if media and JSON lived in different archive parts!)
 	if len(photosToRepair) > 0 {
-		fmt.Fprintf(opts.Out, "\nRepairing photo/video timestamps & metadata (%d media files)...\n", len(photosToRepair))
-		for _, item := range photosToRepair {
-			var taken time.Time
-			var hasTaken bool
-			var meta *GooglePhotoMeta
-
-			if sidecarPath, ok := sidecars.FindSidecar(item.albumDir, item.origName); ok {
-				if parsed, err := ParseSidecar(sidecarPath); err == nil {
-					meta = parsed
-					taken, hasTaken = parsed.TakenTime()
-				}
-			}
-
-			targetPath := item.diskPath
-			if opts.OrganizeByDate && hasTaken {
-				organized := uniquePath(filepath.Join(
-					cfg.PhotosDir(),
-					taken.Format("2006"),
-					taken.Format("01"),
-					item.origName,
-				))
-				if organized != item.diskPath {
-					if err := os.MkdirAll(filepath.Dir(organized), 0o755); err == nil {
-						if err := os.Rename(item.diskPath, organized); err == nil {
-							targetPath = organized
-							if rel, err := filepath.Rel(cfg.VaultRoot, organized); err == nil {
-								m.UpdateRelPath(item.hash, filepath.ToSlash(rel))
-							}
-						}
-					}
-				}
-			}
-
-			if meta != nil {
-				if opts.WriteEXIF {
-					if err := WriteEXIF(targetPath, meta); err != nil {
-						rep.Warnings = append(rep.Warnings, err.Error())
-					} else {
-						rep.EXIFWritten++
-					}
-				}
-				if hasTaken {
-					if err := ApplyTimestamp(targetPath, taken); err == nil {
-						rep.PhotosRepaired++
-					}
-				}
-			}
-		}
+		fmt.Fprintf(opts.Out, "\nRepairing photo/video timestamps & metadata (%d media files in parallel)...\n", len(photosToRepair))
+		rres := repairMediaBatch(cfg, m, sidecars, photosToRepair, RepairOptions{
+			OrganizeByDate: opts.OrganizeByDate,
+			WriteEXIF:      opts.WriteEXIF,
+			KeepSidecars:   opts.KeepSidecars,
+			Out:            opts.Out,
+		})
+		rep.PhotosRepaired = rres.PhotosRepaired
+		rep.EXIFWritten = rres.EXIFWritten
 		// Clean up empty album subdirectories left behind after YYYY/MM reorganization
 		if opts.OrganizeByDate {
 			pruneEmptyDirs(cfg.PhotosDir())

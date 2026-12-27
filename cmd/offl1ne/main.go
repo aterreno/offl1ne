@@ -16,7 +16,7 @@ import (
 	"github.com/aterreno/offl1ne/internal/takeout"
 )
 
-var version = "0.3.0"
+var version = "0.3.1"
 
 func main() {
 	if len(os.Args) < 2 {
@@ -453,7 +453,7 @@ func cmdTakeout(args []string) error {
 		fs := flag.NewFlagSet("takeout scan", flag.ExitOnError)
 		vaultFlag := fs.String("vault", "", "Vault directory path")
 		validate := fs.Bool("validate", true, "Validate archive headers")
-		_ = fs.Parse(subArgs)
+		_ = parseFlagsFlexible(fs, subArgs)
 
 		srcDir := fs.Arg(0)
 		if srcDir == "" {
@@ -502,7 +502,7 @@ func cmdTakeout(args []string) error {
 		deleteArchives := fs.Bool("delete-archives", false, "Delete each Takeout archive immediately after verified extraction to save disk space")
 		force := fs.Bool("force", false, "Reprocess archives even if recorded in manifest.json")
 		dryRun := fs.Bool("dry-run", false, "Preview what would be unpacked without writing or deleting files")
-		_ = fs.Parse(subArgs)
+		_ = parseFlagsFlexible(fs, subArgs)
 
 		cfg, err := loadVault(*vaultFlag)
 		if err != nil {
@@ -533,8 +533,35 @@ func cmdTakeout(args []string) error {
 		printUnpackSummary(rep)
 		return nil
 
+	case "repair":
+		fs := flag.NewFlagSet("takeout repair", flag.ExitOnError)
+		vaultFlag := fs.String("vault", "", "Vault directory path")
+		organize := fs.Bool("organize-by-date", true, "Organize unpacked photos into YYYY/MM/ folders by capture date")
+		writeEXIF := fs.Bool("write-exif", true, "Embed Takeout JSON date/GPS into EXIF via fast exiftool -stay_open workers")
+		keepSidecars := fs.Bool("keep-sidecars", false, "Keep raw Google Photos .json sidecar files in state/sidecars")
+		workers := fs.Int("workers", 0, "Parallel exiftool workers (default: auto up to 6)")
+		_ = parseFlagsFlexible(fs, subArgs)
+
+		cfg, err := loadVault(*vaultFlag)
+		if err != nil {
+			return err
+		}
+		res, err := takeout.RepairStagedPhotos(cfg, takeout.RepairOptions{
+			OrganizeByDate: *organize,
+			WriteEXIF:      *writeEXIF,
+			KeepSidecars:   *keepSidecars,
+			Workers:        *workers,
+			Out:            os.Stdout,
+		})
+		if err != nil {
+			return err
+		}
+		fmt.Printf("\nRepair complete: media=%d, organized=%d, date-repaired=%d, exif-written=%d, warnings=%d\n",
+			res.TotalMedia, res.Organized, res.PhotosRepaired, res.EXIFWritten, res.Warnings)
+		return nil
+
 	default:
-		return fmt.Errorf("unknown takeout subcommand %q (use: pull, scan, unpack)", sub)
+		return fmt.Errorf("unknown takeout subcommand %q (use: pull, scan, unpack, repair)", sub)
 	}
 }
 
@@ -761,4 +788,35 @@ func loadVault(explicit string) (*config.Config, error) {
 		return nil, err
 	}
 	return config.Load(vaultPath)
+}
+
+// parseFlagsFlexible allows flags to appear either before or after positional arguments
+// (e.g., `offl1ne takeout unpack ~/Downloads/takeout --delete-archives`).
+func parseFlagsFlexible(fs *flag.FlagSet, args []string) error {
+	var flagsOnly, positional []string
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--" {
+			positional = append(positional, args[i+1:]...)
+			break
+		}
+		if strings.HasPrefix(a, "-") && len(a) > 1 {
+			flagsOnly = append(flagsOnly, a)
+			if !strings.Contains(a, "=") {
+				name := strings.TrimLeft(a, "-")
+				f := fs.Lookup(name)
+				if f != nil {
+					if bf, ok := f.Value.(interface{ IsBoolFlag() bool }); !ok || !bf.IsBoolFlag() {
+						if i+1 < len(args) {
+							i++
+							flagsOnly = append(flagsOnly, args[i])
+						}
+					}
+				}
+			}
+		} else {
+			positional = append(positional, a)
+		}
+	}
+	return fs.Parse(append(flagsOnly, positional...))
 }
