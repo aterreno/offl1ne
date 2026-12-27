@@ -236,18 +236,23 @@ const PortalHTML = `<!doctype html>
       </a>
       <div class="card">
         <h2>Office Engine (Collabora CODE)</h2>
-        <p>Runs in-browser document editing for Nextcloud. Install the "Nextcloud Office" app and point it to <code>http://collabora:9980</code>.</p>
-        <div class="meta">Internal URL: http://collabora:9980</div>
+        <p>Runs in-browser document editing for Nextcloud (auto-wired during <code>offl1ne start</code>).</p>
+        <div class="meta">Port {{.CollaboraPort}} &middot; Active in Nextcloud Office</div>
       </div>
       {{end}}
+      <a class="card" id="mail-link" href="http://localhost:8095">
+        <h2>Gmail Archive (offl1ne Mail)</h2>
+        <p>Fast, 100% offline search and reader directly over your local Gmail <code>.mbox</code> archive (<code>offl1ne mail serve</code>).</p>
+        <div class="meta">Port 8095 &middot; Source: data/mail/*.mbox</div>
+      </a>
     </div>
     <div class="tips">
       <h3>Quick First-Time Wiring</h3>
       <ul>
-        {{if .HasImmich}}<li><strong>Immich Photos:</strong> Create your admin account, then go to <em>Administration &rarr; External Libraries &rarr; Create Library</em> and add <code>/mnt/offl1ne/photos</code> (zero duplicate disk space).</li>{{end}}
-        {{if .HasNextcloud}}<li><strong>Nextcloud Login:</strong> Admin credentials are stored in <code>stack/.env</code> (<code>NEXTCLOUD_ADMIN_USER</code> / <code>NEXTCLOUD_ADMIN_PASSWORD</code>). Enable <em>External storage support</em> to mount <code>/mnt/offl1ne/drive</code>.</li>
-        <li><strong>Contacts &amp; Calendar:</strong> Import your unpacked <code>.vcf</code> and <code>.ics</code> files from <code>data/contacts</code> and <code>data/calendar</code> via Nextcloud Contacts &amp; Calendar apps.</li>{{end}}
-        <li><strong>Moving to a NAS later:</strong> Copy the entire vault folder onto your NAS and run <code>offl1ne stack up</code> (or <code>docker compose up -d</code>) inside <code>stack/</code>.</li>
+        {{if .HasImmich}}<li><strong>Immich Photos:</strong> Open <em>Administration &rarr; External Libraries</em> to scan <code>/mnt/offl1ne/photos</code> (zero duplicate disk space).</li>{{end}}
+        {{if .HasNextcloud}}<li><strong>Nextcloud Login:</strong> Admin credentials are stored in <code>stack/.env</code> (<code>NEXTCLOUD_ADMIN_USER</code> / <code>NEXTCLOUD_ADMIN_PASSWORD</code>).</li>
+        <li><strong>Contacts, Calendar &amp; Mail:</strong> Run <code>offl1ne import all</code> to import <code>.vcf</code>/<code>.ics</code> into Nextcloud and index Gmail, then <code>offl1ne mail serve</code>.</li>{{end}}
+        <li><strong>Moving to a NAS later:</strong> Copy the entire vault folder onto your NAS and run <code>offl1ne start</code>.</li>
       </ul>
     </div>
   </div>
@@ -258,6 +263,8 @@ const PortalHTML = `<!doctype html>
     if (immich) immich.href = window.location.protocol + "//" + host + ":{{.ImmichPort}}";
     const nc = document.getElementById("nextcloud-link");
     if (nc) nc.href = window.location.protocol + "//" + host + ":{{.NextcloudPort}}";
+    const mail = document.getElementById("mail-link");
+    if (mail) mail.href = window.location.protocol + "//" + host + ":8095";
   </script>
 </body>
 </html>

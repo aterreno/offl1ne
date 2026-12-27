@@ -11,12 +11,13 @@ import (
 	"github.com/aterreno/offl1ne/internal/doctor"
 	"github.com/aterreno/offl1ne/internal/drive"
 	"github.com/aterreno/offl1ne/internal/importer"
+	"github.com/aterreno/offl1ne/internal/mailviewer"
 	"github.com/aterreno/offl1ne/internal/manifest"
 	"github.com/aterreno/offl1ne/internal/stack"
 	"github.com/aterreno/offl1ne/internal/takeout"
 )
 
-var version = "0.3.1"
+var version = "0.4.0"
 
 func main() {
 	if len(os.Args) < 2 {
@@ -51,6 +52,8 @@ func main() {
 		err = cmdStack(args)
 	case "import":
 		err = cmdImport(args)
+	case "mail":
+		err = cmdMail(args)
 	case "status":
 		err = cmdStatus(args)
 	default:
@@ -687,13 +690,68 @@ func cmdStack(args []string) error {
 
 func cmdImport(args []string) error {
 	if len(args) == 0 {
-		fmt.Println("Usage: offl1ne import photos --api-key <IMMICH_API_KEY> [flags]")
+		fmt.Println("Usage: offl1ne import <all|contacts|calendar|photos> [flags]")
 		return nil
 	}
 	sub := args[0]
 	subArgs := args[1:]
 
 	switch sub {
+	case "all":
+		fs := flag.NewFlagSet("import all", flag.ExitOnError)
+		vaultFlag := fs.String("vault", "", "Vault directory path")
+		_ = parseFlagsFlexible(fs, subArgs)
+		cfg, err := loadVault(*vaultFlag)
+		if err != nil {
+			return err
+		}
+		if csum, err := importer.ImportContacts(cfg, "", importer.NextcloudImportOptions{Out: os.Stdout}); err != nil {
+			fmt.Printf("Contacts import note: %v\n", err)
+		} else {
+			fmt.Printf("Contacts imported: %d (failed: %d)\n\n", csum.Imported, csum.Failed)
+		}
+		if esum, err := importer.ImportCalendars(cfg, "", importer.NextcloudImportOptions{Out: os.Stdout}); err != nil {
+			fmt.Printf("Calendar import note: %v\n", err)
+		} else {
+			fmt.Printf("Calendar event series imported: %d across %v (failed: %d)\n\n", esum.Imported, esum.Targets, esum.Failed)
+		}
+		if _, err := mailviewer.BuildOrLoadIndex(cfg, false, os.Stdout); err != nil {
+			fmt.Printf("Mail index note: %v\n", err)
+		}
+		return nil
+
+	case "contacts":
+		fs := flag.NewFlagSet("import contacts", flag.ExitOnError)
+		vaultFlag := fs.String("vault", "", "Vault directory path")
+		srcDir := fs.String("src", "", "Source contacts directory (default: <vault>/data/contacts)")
+		_ = parseFlagsFlexible(fs, subArgs)
+		cfg, err := loadVault(*vaultFlag)
+		if err != nil {
+			return err
+		}
+		sum, err := importer.ImportContacts(cfg, *srcDir, importer.NextcloudImportOptions{Out: os.Stdout})
+		if err != nil {
+			return err
+		}
+		fmt.Printf("\nContacts import complete: imported=%d, failed=%d\n", sum.Imported, sum.Failed)
+		return nil
+
+	case "calendar":
+		fs := flag.NewFlagSet("import calendar", flag.ExitOnError)
+		vaultFlag := fs.String("vault", "", "Vault directory path")
+		srcDir := fs.String("src", "", "Source calendar directory (default: <vault>/data/calendar)")
+		_ = parseFlagsFlexible(fs, subArgs)
+		cfg, err := loadVault(*vaultFlag)
+		if err != nil {
+			return err
+		}
+		sum, err := importer.ImportCalendars(cfg, *srcDir, importer.NextcloudImportOptions{Out: os.Stdout})
+		if err != nil {
+			return err
+		}
+		fmt.Printf("\nCalendar import complete: imported=%d across %v, failed=%d\n", sum.Imported, sum.Targets, sum.Failed)
+		return nil
+
 	case "photos":
 		fs := flag.NewFlagSet("import photos", flag.ExitOnError)
 		vaultFlag := fs.String("vault", "", "Vault directory path")
@@ -702,7 +760,7 @@ func cmdImport(args []string) error {
 		apiKey := fs.String("api-key", os.Getenv("IMMICH_API_KEY"), "Immich API key (or set IMMICH_API_KEY)")
 		useImmichGo := fs.Bool("use-immich-go", true, "Use immich-go if installed; otherwise use built-in Go uploader")
 		dryRun := fs.Bool("dry-run", false, "Preview upload without sending files")
-		_ = fs.Parse(subArgs)
+		_ = parseFlagsFlexible(fs, subArgs)
 
 		cfg, err := loadVault(*vaultFlag)
 		if err != nil {
@@ -724,7 +782,42 @@ func cmdImport(args []string) error {
 		return nil
 
 	default:
-		return fmt.Errorf("unknown import subcommand %q (use: photos)", sub)
+		return fmt.Errorf("unknown import subcommand %q (use: all, contacts, calendar, photos)", sub)
+	}
+}
+
+func cmdMail(args []string) error {
+	sub := "serve"
+	subArgs := args
+	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+		sub = args[0]
+		subArgs = args[1:]
+	}
+	switch sub {
+	case "serve":
+		fs := flag.NewFlagSet("mail serve", flag.ExitOnError)
+		vaultFlag := fs.String("vault", "", "Vault directory path")
+		addr := fs.String("addr", "127.0.0.1:8095", "Listen address for local Gmail archive web viewer")
+		rebuild := fs.Bool("rebuild", false, "Force rebuild of mail-index.json from .mbox files")
+		_ = parseFlagsFlexible(fs, subArgs)
+		cfg, err := loadVault(*vaultFlag)
+		if err != nil {
+			return err
+		}
+		return mailviewer.Serve(cfg, *addr, *rebuild, os.Stdout)
+	case "index":
+		fs := flag.NewFlagSet("mail index", flag.ExitOnError)
+		vaultFlag := fs.String("vault", "", "Vault directory path")
+		rebuild := fs.Bool("rebuild", true, "Rebuild mail-index.json from .mbox files")
+		_ = parseFlagsFlexible(fs, subArgs)
+		cfg, err := loadVault(*vaultFlag)
+		if err != nil {
+			return err
+		}
+		_, err = mailviewer.BuildOrLoadIndex(cfg, *rebuild, os.Stdout)
+		return err
+	default:
+		return fmt.Errorf("unknown mail subcommand %q (use: serve, index)", sub)
 	}
 }
 
